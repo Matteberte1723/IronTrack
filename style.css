@@ -61,7 +61,7 @@ body {
 
 /* Glassmorphism Header */
 header {
-  padding: 24px 20px;
+  padding: calc(16px + env(safe-area-inset-top, 0px)) 20px 16px;
   position: sticky;
   top: 0;
   background: rgba(10, 10, 10, 0.8);
@@ -117,7 +117,7 @@ header h1 {
   border-top: 1px solid rgba(255, 255, 255, 0.05);
   display: flex;
   justify-content: space-around;
-  padding: 12px 0 24px;
+  padding: 12px 0 calc(16px + env(safe-area-inset-bottom, 8px));
   z-index: 1000;
 }
 

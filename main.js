@@ -1,4 +1,6 @@
 import { storage } from './storage.js';
+import { Capacitor } from '@capacitor/core';
+import { App as CapApp } from '@capacitor/app';
 import { auth, provider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, db } from './firebase-config.js';
 import { collection, query, orderBy, limit, getDocs, doc, setDoc, addDoc, getDoc, updateDoc, deleteDoc, where, serverTimestamp, Timestamp } from 'firebase/firestore';
 import { openExerciseGuideModal } from './exercise_guides.js';
@@ -96,12 +98,38 @@ onAuthStateChanged(auth, (authUser) => {
   const appScreen = document.getElementById('app');
 
   const routeAfterAuth = () => {
-    const targetView = !hasInitializedStartupView ? 'dashboard' : (currentView || 'dashboard');
+    const isInitial = !hasInitializedStartupView;
+    const targetView = isInitial ? 'dashboard' : (currentView || 'dashboard');
     hasInitializedStartupView = true;
+
+    // Se l'OS (es. iOS dopo passaggio alla Fotocamera) ha ricaricato la PWA durante un allenamento,
+    // ripristina automaticamente la sessione attiva senza perdere dati!
+    if (isInitial && pausedWorkout && pausedWorkout.autoSaved) {
+      const ageMs = Date.now() - (pausedWorkout.savedAt || 0);
+      const routineExists = routines.some(r => r.id == pausedWorkout.routineId);
+      if (routineExists && ageMs < 4 * 60 * 60 * 1000) {
+        if (pausedWorkout.type === 'circuit' && typeof renderCircuitSession === 'function') {
+          renderCircuitSession(pausedWorkout.routineId, true);
+          return;
+        }
+        if (pausedWorkout.type === 'standard' && typeof renderWorkoutSession === 'function') {
+          renderWorkoutSession(pausedWorkout.routineId, true);
+          return;
+        }
+      }
+    }
+
     if (typeof switchView === 'function') switchView(targetView);
   };
 
   if (authUser) {
+    // Se l'utente è già autenticato e l'app è già avviata (es. refresh token al ritorno dalla Fotocamera),
+    // NON nascondere l'app né ricaricare la schermata corrente (evita di chiudere un allenamento attivo).
+    if (hasInitializedStartupView && currentUser && currentUser.uid === authUser.uid) {
+      currentUser = authUser;
+      return;
+    }
+
     // User is logged in
     currentUser = authUser;
     if (loginScreen) loginScreen.style.display = 'none';
@@ -613,7 +641,7 @@ let activeTimerSyncFn = null;
 // Senza questo, l'allarme del timer (chiamato da setInterval, non da gesto utente) non può risvegliare il context.
 const startAudioKeepAlive = () => {
   const ctx = audioContext;
-  if (!ctx || audioKeepAlive) return;
+  if (!ctx || ctx.state === 'closed' || audioKeepAlive || document.visibilityState === 'hidden') return;
   try {
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
@@ -628,6 +656,7 @@ const startAudioKeepAlive = () => {
 const stopAudioKeepAlive = () => {
   if (audioKeepAlive) {
     try { audioKeepAlive.stop(); } catch(e) {}
+    try { audioKeepAlive.disconnect(); } catch(e) {}
     audioKeepAlive = null;
   }
 };
@@ -1175,27 +1204,35 @@ const initSortable = (container, onSort) => {
 // AudioContext viene creato SOLO la prima volta che l'utente tocca qualcosa (unlockAudio).
 // Usiamo oscillatori diretti invece di buffer precalcolati: più semplici, più affidabili su iOS.
 
+const createFreshAudioContext = () => {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  const ctx = new AC();
+  ctx._masterGain = ctx.createGain();
+  ctx._masterGain.gain.value = 1.0;
+  ctx._masterGain.connect(ctx.destination);
+  return ctx;
+};
+
 const unlockAudio = () => {
-  // Crea il contesto solo su gesto utente
-  if (!audioContext) {
+  // Se il context è stato chiuso/corrotto dal sistema (es. ritorno dalla Fotocamera su iOS), ricrealo
+  if (!audioContext || audioContext.state === 'closed') {
+    stopAudioKeepAlive();
     try {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (AC) {
-        audioContext = new AC();
-        // Collega un nodo master gain al destination - tiene viva la catena audio
-        audioContext._masterGain = audioContext.createGain();
-        audioContext._masterGain.gain.value = 1.0;
-        audioContext._masterGain.connect(audioContext.destination);
-      }
+      audioContext = createFreshAudioContext();
     } catch(e) { return; }
   }
   
   const ctx = audioContext;
   if (!ctx) return;
+
+  // Se è già in esecuzione, non creare oscillatori inutili ad ogni tocco
+  if (ctx.state === 'running') return;
   
   const doUnlock = () => {
     // Suono di sblocco brevissimo ma REALE (non silenzio!) — iOS richiede audio reale per sbloccare
     try {
+      if (!ctx || ctx.state !== 'running') return;
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
       osc.frequency.value = 440;
@@ -1208,8 +1245,18 @@ const unlockAudio = () => {
     } catch(e) {}
   };
 
-  if (ctx.state === 'suspended') {
-    ctx.resume().then(doUnlock).catch(() => {});
+  // Su iOS il ritorno dalla fotocamera mette il context in stato 'interrupted' (non solo 'suspended')
+  if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+    ctx.resume().then(doUnlock).catch(() => {
+      // Fallback estremo: se resume fallisce dopo interruzione hardware, ricrea il context
+      try {
+        stopAudioKeepAlive();
+        audioContext = createFreshAudioContext();
+        if (audioContext && audioContext.state !== 'running') {
+          audioContext.resume().then(doUnlock).catch(() => {});
+        }
+      } catch (_) {}
+    });
   } else {
     doUnlock();
   }
@@ -1219,12 +1266,12 @@ const unlockAudio = () => {
 // Helper: garantisce che il contesto sia in stato 'running' prima di suonare
 const ensureAudioRunning = () => {
   const ctx = audioContext;
-  if (!ctx) return false;
-  if (ctx.state === 'suspended') {
+  if (!ctx || ctx.state === 'closed') return false;
+  if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
     ctx.resume().catch(() => {});
     return false;
   }
-  return true;
+  return ctx.state === 'running';
 };
 
 const _playOscillatorSound = (type) => {
@@ -1501,7 +1548,11 @@ const showRestTimer = (seconds, isSmartRest = false) => {
 };
 
 const isStandalone = () => {
-  return Boolean(window.navigator.standalone || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches));
+  return Boolean(
+    Capacitor.isNativePlatform() ||
+    window.navigator.standalone ||
+    (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)
+  );
 };
 
 const isIOS = () => {
@@ -3771,35 +3822,120 @@ const renderScanRoutine = () => {
 
   document.getElementById('cancel-scan').addEventListener('click', () => renderRoutines());
 
+  let currentPreviewUrl = null;
+
+  const loadTesseract = () => {
+    if (window.Tesseract) return Promise.resolve(window.Tesseract);
+    return new Promise((resolve, reject) => {
+      const existing = document.querySelector('script[data-tesseract-cdn]');
+      if (existing) {
+        existing.addEventListener('load', () => resolve(window.Tesseract), { once: true });
+        existing.addEventListener('error', reject, { once: true });
+        return;
+      }
+      const script = document.createElement('script');
+      script.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+      script.dataset.tesseractCdn = 'true';
+      script.onload = () => resolve(window.Tesseract);
+      script.onerror = () => reject(new Error('Impossibile caricare il motore OCR.'));
+      document.head.appendChild(script);
+    });
+  };
+
+  const downscaleImageFile = async (file, maxDim = 1600, quality = 0.85) => {
+    // Riduce drasticamente la RAM usata su iOS/Android dopo lo scatto dalla fotocamera (evita crash OOM)
+    let width = 0;
+    let height = 0;
+    let source = null;
+    let tempUrl = null;
+    try {
+      if (typeof createImageBitmap === 'function') {
+        try {
+          source = await createImageBitmap(file);
+          width = source.width;
+          height = source.height;
+        } catch (_) {
+          source = null;
+        }
+      }
+      if (!source) {
+        tempUrl = URL.createObjectURL(file);
+        source = await new Promise((resolve, reject) => {
+          const img = new Image();
+          img.onload = () => resolve(img);
+          img.onerror = reject;
+          img.src = tempUrl;
+        });
+        width = source.naturalWidth || source.width;
+        height = source.naturalHeight || source.height;
+      }
+
+      const scale = Math.min(1, maxDim / Math.max(width || 1, height || 1));
+      const targetW = Math.max(1, Math.round(width * scale));
+      const targetH = Math.max(1, Math.round(height * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(source, 0, 0, targetW, targetH);
+
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+      // Libera subito memoria GPU/canvas
+      canvas.width = 0;
+      canvas.height = 0;
+      return blob || file;
+    } finally {
+      if (source && typeof source.close === 'function') {
+        try { source.close(); } catch (_) {}
+      }
+      if (tempUrl) URL.revokeObjectURL(tempUrl);
+    }
+  };
+
   triggerBtn.addEventListener('click', () => cameraInput.click());
 
   cameraInput.addEventListener('change', async (e) => {
     const file = e.target.files[0];
+    // Reset immediato dell'input per permettere nuovi scatti su iOS/Android
+    e.target.value = '';
     if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = (re) => {
-      previewBox.innerHTML = `<img src="${re.target.result}">`;
-    };
-    reader.readAsDataURL(file);
 
     triggerBtn.style.display = 'none';
     ocrStatus.style.display = 'block';
     resultsBox.style.display = 'none';
 
+    const labelEl = document.getElementById('ocr-label');
+    const barEl = document.getElementById('ocr-progress-bar');
+    if (labelEl) labelEl.innerText = 'Ottimizzazione immagine...';
+    if (barEl) barEl.style.width = '5%';
+
+    let worker = null;
     try {
-      const worker = await Tesseract.createWorker('ita', 1, {
+      const optimizedBlob = await downscaleImageFile(file, 1600, 0.85);
+
+      if (currentPreviewUrl) URL.revokeObjectURL(currentPreviewUrl);
+      currentPreviewUrl = URL.createObjectURL(optimizedBlob);
+      if (previewBox) {
+        previewBox.innerHTML = `<img src="${currentPreviewUrl}" style="max-width: 100%; height: auto;">`;
+      }
+
+      if (labelEl) labelEl.innerText = 'Caricamento motore OCR...';
+      const TesseractLib = await loadTesseract();
+
+      worker = await TesseractLib.createWorker('ita', 1, {
         logger: m => {
           if (m.status === 'recognizing text') {
             const progress = Math.round(m.progress * 100);
-            document.getElementById('ocr-progress-bar').style.width = progress + '%';
-            document.getElementById('ocr-label').innerText = `Riconoscimento: ${progress}%`;
+            const curBar = document.getElementById('ocr-progress-bar');
+            const curLabel = document.getElementById('ocr-label');
+            if (curBar) curBar.style.width = progress + '%';
+            if (curLabel) curLabel.innerText = `Riconoscimento: ${progress}%`;
           }
         }
       });
 
-      const { data: { text } } = await worker.recognize(file);
-      await worker.terminate();
+      const { data: { text } } = await worker.recognize(optimizedBlob);
 
       detectedExercises = parseOCRText(text);
       ocrStatus.style.display = 'none';
@@ -3811,6 +3947,10 @@ const renderScanRoutine = () => {
       alert('Errore durante la scansione. Riprova.');
       ocrStatus.style.display = 'none';
       triggerBtn.style.display = 'flex';
+    } finally {
+      if (worker) {
+        try { await worker.terminate(); } catch (_) {}
+      }
     }
   });
 
@@ -3846,7 +3986,11 @@ const renderCircuitSession = (routineId, isResume = false) => {
   let circuitAlarmPlayed = false;
   
   if (isResume && pausedWorkout && pausedWorkout.type === 'circuit' && pausedWorkout.routineId == routineId) {
-    endTime = Date.now() + (pausedWorkout.curTimeLeft * 1000);
+    const awaySec = (pausedWorkout.autoSaved && pausedWorkout.savedAt)
+      ? Math.max(0, Math.floor((Date.now() - pausedWorkout.savedAt) / 1000))
+      : 0;
+    const remainingSec = Math.max(0, (pausedWorkout.curTimeLeft || 0) - awaySec);
+    endTime = Date.now() + (remainingSec * 1000);
     rounds = pausedWorkout.rounds;
     activeExerciseIdx = pausedWorkout.activeExerciseIdx;
   } else {
@@ -3940,9 +4084,14 @@ const renderCircuitSession = (routineId, isResume = false) => {
       pausedWorkout = null;
       storage.savePausedWorkout(null);
     },
+    snapshot: () => {
+      const curTimeLeft = Math.max(0, Math.ceil((endTime - Date.now()) / 1000));
+      pausedWorkout = { type: 'circuit', routineId, curTimeLeft, rounds, activeExerciseIdx, autoSaved: true, savedAt: Date.now() };
+      storage.savePausedWorkout(pausedWorkout);
+    },
     pause: () => {
       const curTimeLeft = Math.max(0, Math.ceil((endTime - Date.now()) / 1000));
-      pausedWorkout = { type: 'circuit', routineId, curTimeLeft, rounds, activeExerciseIdx };
+      pausedWorkout = { type: 'circuit', routineId, curTimeLeft, rounds, activeExerciseIdx, autoSaved: false, savedAt: Date.now() };
       storage.savePausedWorkout(pausedWorkout);
       clearInterval(workoutTimerInterval);
       activeTimerSyncFn = null;
@@ -4081,7 +4230,10 @@ const renderWorkoutSession = (routineId, isResume = false) => {
 
     let sessionExercises = JSON.parse(JSON.stringify(routine.exercises)); // Deep copy
     if (isResume && pausedWorkout && pausedWorkout.type === 'standard' && pausedWorkout.routineId == routineId) {
-      workoutStartTime = Date.now() - (pausedWorkout.elapsedSeconds * 1000);
+      const awaySec = (pausedWorkout.autoSaved && pausedWorkout.savedAt)
+        ? Math.max(0, Math.floor((Date.now() - pausedWorkout.savedAt) / 1000))
+        : 0;
+      workoutStartTime = Date.now() - (((pausedWorkout.elapsedSeconds || 0) + awaySec) * 1000);
     } else {
       workoutStartTime = Date.now();
       pausedWorkout = null;
@@ -4315,6 +4467,31 @@ const renderWorkoutSession = (routineId, isResume = false) => {
   if (workoutTimerInterval) clearInterval(workoutTimerInterval);
   workoutTimerInterval = setInterval(updateWorkoutTimer, 1000);
 
+  const buildWorkoutSnapshot = (autoSaved = false) => {
+    const savedExercises = [];
+    document.querySelectorAll('#active-exercises-list .card').forEach(card => {
+      const sets = [];
+      card.querySelectorAll('.set-row').forEach(row => {
+        sets.push({
+          weight: row.querySelector('.log-weight')?.value || '',
+          reps: row.querySelector('.log-reps')?.value || '',
+          tut: row.querySelector('.log-tut')?.value || '',
+          tag: row.dataset.tag || 'normal',
+          dropWeight: row.querySelector('.log-drop-weight')?.value || '',
+          dropReps: row.querySelector('.log-drop-reps')?.value || '',
+          completed: row.style.opacity === '0.5'
+        });
+      });
+      const notes = card.querySelector('.session-notes-input')?.value || '';
+      const feedback = card.getAttribute('data-feedback') || 'neutral';
+      savedExercises.push({ sets, notes, feedback });
+    });
+    const warmupDone = Array.from(document.querySelectorAll('.warmup-check:checked')).map(c => warmupList[parseInt(c.dataset.idx, 10)]?.name).filter(Boolean);
+    const cooldownDone = Array.from(document.querySelectorAll('.cooldown-check:checked')).map(c => cooldownList[parseInt(c.dataset.idx, 10)]?.name).filter(Boolean);
+    const elapsedSeconds = Math.floor((Date.now() - workoutStartTime) / 1000);
+    return { type: 'standard', routineId, elapsedSeconds, savedExercises, warmupDone, cooldownDone, autoSaved, savedAt: Date.now() };
+  };
+
   activeWorkoutHandler = {
     interrupt: () => {
       clearInterval(workoutTimerInterval);
@@ -4322,29 +4499,12 @@ const renderWorkoutSession = (routineId, isResume = false) => {
       pausedWorkout = null;
       storage.savePausedWorkout(null);
     },
+    snapshot: () => {
+      pausedWorkout = buildWorkoutSnapshot(true);
+      storage.savePausedWorkout(pausedWorkout);
+    },
     pause: () => {
-      const savedExercises = [];
-      document.querySelectorAll('#active-exercises-list .card').forEach(card => {
-        const sets = [];
-        card.querySelectorAll('.set-row').forEach(row => {
-          sets.push({
-            weight: row.querySelector('.log-weight').value,
-            reps: row.querySelector('.log-reps').value,
-            tut: row.querySelector('.log-tut')?.value || '',
-            tag: row.dataset.tag || 'normal',
-            dropWeight: row.querySelector('.log-drop-weight')?.value || '',
-            dropReps: row.querySelector('.log-drop-reps')?.value || '',
-            completed: row.style.opacity === '0.5'
-          });
-        });
-        const notes = card.querySelector('.session-notes-input')?.value || '';
-        const feedback = card.getAttribute('data-feedback') || 'neutral';
-        savedExercises.push({ sets, notes, feedback });
-      });
-      const warmupDone = Array.from(document.querySelectorAll('.warmup-check:checked')).map(c => warmupList[parseInt(c.dataset.idx, 10)]?.name).filter(Boolean);
-      const cooldownDone = Array.from(document.querySelectorAll('.cooldown-check:checked')).map(c => cooldownList[parseInt(c.dataset.idx, 10)]?.name).filter(Boolean);
-      const elapsedSeconds = Math.floor((Date.now() - workoutStartTime) / 1000);
-      pausedWorkout = { type: 'standard', routineId, elapsedSeconds, savedExercises, warmupDone, cooldownDone };
+      pausedWorkout = buildWorkoutSnapshot(false);
       storage.savePausedWorkout(pausedWorkout);
       clearInterval(workoutTimerInterval);
       activeTimerSyncFn = null;
@@ -7805,14 +7965,55 @@ if (currentUser) {
 document.addEventListener('click', unlockAudio, { passive: true });
 document.addEventListener('touchstart', unlockAudio, { passive: true });
 
-// Listener globali di visibilità per sincronizzare istantaneamente i timer
-['visibilitychange', 'pageshow', 'focus'].forEach(event => {
-  window.addEventListener(event, () => {
-    if (document.visibilityState === 'visible' && typeof activeTimerSyncFn === 'function') {
-      activeTimerSyncFn();
-    }
-  });
+// Gestione sicura del backgrounding (es. passaggio alla Fotocamera su iOS/Android) e ritorno in app:
+// 1) In background: salva automaticamente lo stato dell'allenamento attivo e rilascia l'audio keep-alive
+//    per evitare conflitti hardware con la Fotocamera e ridurre il rischio di terminazione OS (Jetsam).
+// 2) Al ritorno: ri-sincronizza i timer e recupera l'AudioContext (anche dallo stato 'interrupted' di iOS).
+const handleAppBackground = () => {
+  if (activeWorkoutHandler && typeof activeWorkoutHandler.snapshot === 'function') {
+    try { activeWorkoutHandler.snapshot(); } catch (e) {}
+  }
+  // Rilascia l'oscillatore silenzioso quando si passa ad un'altra app (es. Fotocamera)
+  stopAudioKeepAlive();
+};
+
+const handleAppForeground = () => {
+  if (document.visibilityState !== 'visible') return;
+  // Ripristina l'AudioContext se sospeso o interrotto dalla Fotocamera
+  if (audioContext && (audioContext.state === 'suspended' || audioContext.state === 'interrupted')) {
+    audioContext.resume().catch(() => {});
+  }
+  // Riattiva il keep-alive solo se c'è un allenamento o un timer di recupero attivo
+  if (activeWorkoutHandler || document.getElementById('rest-timer-overlay')) {
+    startAudioKeepAlive();
+  }
+  if (typeof activeTimerSyncFn === 'function') {
+    try { activeTimerSyncFn(); } catch (e) {}
+  }
+};
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    handleAppBackground();
+  } else {
+    handleAppForeground();
+  }
 });
+
+window.addEventListener('pagehide', handleAppBackground);
+window.addEventListener('beforeunload', handleAppBackground);
+
+['pageshow', 'focus'].forEach(event => {
+  window.addEventListener(event, handleAppForeground);
+});
+
+// Hook nativo Capacitor (iOS/Android): garantisce salvataggio immediato allo switch verso Fotocamera
+if (Capacitor.isNativePlatform()) {
+  CapApp.addListener('appStateChange', ({ isActive }) => {
+    if (!isActive) handleAppBackground();
+    else handleAppForeground();
+  }).catch(() => {});
+}
 
 // --- Pull to Refresh (Forza Aggiornamento in PWA) ---
 let pStartY = 0;
@@ -7820,31 +8021,43 @@ let pCurrentY = 0;
 const pThreshold = 120; // distanza in px per attivare il refresh
 
 document.addEventListener('touchstart', e => {
-  if (window.scrollY === 0) {
+  // Disabilita pull-to-refresh durante un allenamento attivo per evitare reload accidentali
+  if (activeWorkoutHandler) {
+    pStartY = 0;
+    return;
+  }
+  if (window.scrollY === 0 && e.touches && e.touches.length === 1) {
     pStartY = e.touches[0].clientY;
+    pCurrentY = pStartY;
   } else {
     pStartY = 0;
   }
 }, { passive: true });
 
 document.addEventListener('touchmove', e => {
-  if (!pStartY) return;
-  pCurrentY = e.touches[0].clientY;
+  if (!pStartY || activeWorkoutHandler) return;
+  if (e.touches && e.touches.length === 1) {
+    pCurrentY = e.touches[0].clientY;
+  }
 }, { passive: true });
 
 document.addEventListener('touchend', e => {
-  if (!pStartY || !pCurrentY) return;
+  if (!pStartY || !pCurrentY || activeWorkoutHandler) {
+    pStartY = 0;
+    pCurrentY = 0;
+    return;
+  }
   const dy = pCurrentY - pStartY;
   if (dy > pThreshold && window.scrollY === 0) {
     // Tenta di svuotare le cache di servizio prima di ricaricare
     if ('caches' in window) {
       caches.keys().then(keys => {
         Promise.all(keys.map(key => caches.delete(key))).then(() => {
-          window.location.reload(true);
+          window.location.reload();
         });
-      }).catch(() => window.location.reload(true));
+      }).catch(() => window.location.reload());
     } else {
-      window.location.reload(true);
+      window.location.reload();
     }
   }
   pStartY = 0;

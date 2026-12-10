@@ -1,0 +1,11 @@
+{
+  "appId": "com.matteobertella.irontrack",
+  "appName": "IronTrack",
+  "webDir": "dist",
+  "ios": {
+    "contentInset": "automatic",
+    "backgroundColor": "#0a0a0a",
+    "allowsLinkPreview": false,
+    "preferredContentMode": "mobile"
+  }
+}

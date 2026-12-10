@@ -12,6 +12,10 @@
     "vite": "^8.0.10"
   },
   "dependencies": {
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/cli": "^9.1.1",
+    "@capacitor/core": "^9.1.1",
+    "@capacitor/ios": "^9.1.1",
     "firebase": "^12.18.0",
     "puppeteer": "^25.10.0"
   }
