@@ -83,6 +83,239 @@ if (document.readyState === 'loading') {
   initGitHubPagesBanner();
 }
 
+// === GESTIONE INVITI (?invite=UID&by=Nome) & CONDIVISIONE APP ===
+const APP_PUBLIC_URL = 'https://irontrack-6b118.web.app/';
+const PENDING_INVITE_KEY = 'iron_track_pending_invite';
+
+const showShareToast = (message) => {
+  const existing = document.getElementById('irontrack-toast');
+  if (existing) existing.remove();
+  const toast = document.createElement('div');
+  toast.id = 'irontrack-toast';
+  toast.style.cssText = `
+    position: fixed;
+    bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(20, 20, 22, 0.96);
+    border: 1px solid var(--accent-color, #ccff00);
+    color: #fff;
+    padding: 10px 16px;
+    border-radius: 999px;
+    font-size: 0.84rem;
+    font-weight: 700;
+    z-index: 100001;
+    box-shadow: 0 8px 28px rgba(0,0,0,0.6);
+    max-width: 90vw;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  `;
+  toast.textContent = message;
+  document.body.appendChild(toast);
+  setTimeout(() => {
+    toast.style.transition = 'opacity 0.3s ease';
+    toast.style.opacity = '0';
+    setTimeout(() => toast.remove(), 320);
+  }, 3200);
+};
+
+const capturePendingInvite = () => {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const inviteUid = (params.get('invite') || '').trim();
+    const byName = (params.get('by') || '').trim().slice(0, 40);
+    if (inviteUid && inviteUid.length >= 6 && inviteUid.length <= 128) {
+      localStorage.setItem(PENDING_INVITE_KEY, JSON.stringify({
+        uid: inviteUid,
+        name: byName || 'Un tuo amico',
+        savedAt: Date.now()
+      }));
+      // Pulisci la URL mantenendo path/hash puliti
+      params.delete('invite');
+      params.delete('by');
+      const cleanQuery = params.toString();
+      const cleanUrl = window.location.pathname + (cleanQuery ? '?' + cleanQuery : '') + window.location.hash;
+      window.history.replaceState({}, '', cleanUrl);
+    }
+
+    const raw = localStorage.getItem(PENDING_INVITE_KEY);
+    if (raw) {
+      const pending = JSON.parse(raw);
+      const banner = document.getElementById('invite-banner');
+      const titleEl = document.getElementById('invite-banner-title');
+      if (banner && pending?.uid) {
+        if (titleEl) {
+          titleEl.textContent = pending.name && pending.name !== 'Un tuo amico'
+            ? `🤝 ${pending.name} ti ha invitato su IronTrack!`
+            : '🤝 Sei stato invitato su IronTrack!';
+        }
+        banner.style.display = 'block';
+      }
+    }
+  } catch (e) {
+    console.warn('Invite capture error:', e);
+  }
+};
+
+const processPendingInvite = async (authUser) => {
+  if (!authUser) return;
+  try {
+    const raw = localStorage.getItem(PENDING_INVITE_KEY);
+    if (!raw) return;
+    const pending = JSON.parse(raw);
+    localStorage.removeItem(PENDING_INVITE_KEY);
+
+    if (!pending?.uid || pending.uid === authUser.uid) return;
+
+    let inviterName = pending.name || 'Atleta';
+    try {
+      const inviterSnap = await getDoc(doc(db, 'users', pending.uid));
+      if (inviterSnap.exists()) {
+        const d = inviterSnap.data();
+        inviterName = d.userSettings?.nickname || d.userSettings?.name || d.displayName || inviterName;
+      }
+    } catch (_) {}
+
+    const myName = (typeof user !== 'undefined' && (user?.nickname || user?.name)) || authUser.displayName || authUser.email?.split('@')[0] || 'Atleta';
+    const nowIso = new Date().toISOString();
+
+    await setDoc(doc(db, 'friends', authUser.uid, 'list', pending.uid), {
+      name: inviterName,
+      addedAt: nowIso,
+      viaInvite: true
+    });
+    await setDoc(doc(db, 'friends', pending.uid, 'list', authUser.uid), {
+      name: myName,
+      addedAt: nowIso,
+      viaInvite: true
+    });
+
+    showShareToast(`🤝 Ora sei amico di ${inviterName} su IronTrack!`);
+  } catch (e) {
+    console.warn('Errore collegamento invito amico:', e);
+  }
+};
+
+const getPersonalInviteLink = () => {
+  if (!currentUser?.uid) return APP_PUBLIC_URL;
+  const senderName = (user?.nickname || user?.name || currentUser.displayName || '').trim();
+  const url = new URL(APP_PUBLIC_URL);
+  url.searchParams.set('invite', currentUser.uid);
+  if (senderName) url.searchParams.set('by', senderName);
+  return url.toString();
+};
+
+const openShareAppModal = () => {
+  const existing = document.getElementById('share-app-modal');
+  if (existing) existing.remove();
+
+  const inviteUrl = getPersonalInviteLink();
+  const shareText = `🏋️ Prova IronTrack, l'app gratis che uso in palestra per schede, carichi, PR e sfide tra amici! Apri il mio invito: ${inviteUrl}`;
+  const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=8&data=${encodeURIComponent(inviteUrl)}`;
+  const waUrl = `https://wa.me/?text=${encodeURIComponent(shareText)}`;
+
+  const modal = document.createElement('div');
+  modal.id = 'share-app-modal';
+  modal.style.cssText = `
+    position: fixed; inset: 0; z-index: 10000;
+    background: rgba(0, 0, 0, 0.78);
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    display: flex; align-items: center; justify-content: center;
+    padding: 18px;
+  `;
+
+  modal.innerHTML = `
+    <div style="width: 100%; max-width: 380px; background: #141416; border: 1px solid rgba(204,255,0,0.28); border-radius: 22px; padding: 22px 20px; box-shadow: 0 20px 50px rgba(0,0,0,0.75); position: relative;">
+      <button id="close-share-modal" aria-label="Chiudi" style="position: absolute; top: 14px; right: 14px; background: rgba(255,255,255,0.08); border: none; color: #a1a1aa; width: 32px; height: 32px; border-radius: 50%; font-size: 1rem; cursor: pointer; display: flex; align-items: center; justify-content: center;">✕</button>
+
+      <div style="text-align: center; margin-bottom: 16px;">
+        <div style="font-size: 1.8rem; line-height: 1; margin-bottom: 6px;">🚀</div>
+        <h3 style="margin: 0; font-size: 1.2rem; font-weight: 800; color: #fff;">Condividi IronTrack</h3>
+        <p style="margin: 6px 0 0; font-size: 0.8rem; color: var(--text-secondary); line-height: 1.4;">
+          Chi si registra dal tuo link o QR Code viene aggiunto <strong>subito ai tuoi amici</strong>!
+        </p>
+      </div>
+
+      <div style="display: flex; flex-direction: column; align-items: center; background: #ffffff; border-radius: 16px; padding: 14px; margin: 0 auto 14px; width: fit-content;">
+        <img src="${qrUrl}" alt="QR Code IronTrack" width="180" height="180" style="display: block; border-radius: 6px;" />
+        <div style="margin-top: 6px; font-size: 0.72rem; font-weight: 700; color: #111;">Inquadra con la fotocamera</div>
+      </div>
+
+      <div style="background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.09); border-radius: 10px; padding: 9px 11px; font-size: 0.74rem; color: #a1a1aa; word-break: break-all; margin-bottom: 14px; text-align: center;">
+        ${inviteUrl}
+      </div>
+
+      <div style="display: flex; flex-direction: column; gap: 9px;">
+        <button id="btn-native-share-app" class="btn" style="background: var(--accent-color); color: #000; font-weight: 800; height: 46px; display: flex; align-items: center; justify-content: center; gap: 8px;">
+          <span>📤</span> Condividi App
+        </button>
+
+        <div style="display: flex; gap: 9px;">
+          <a href="${waUrl}" target="_blank" rel="noopener noreferrer" class="btn" style="flex: 1; background: #25D366; color: #000; font-weight: 800; height: 42px; text-decoration: none; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 0.84rem;">
+            💬 WhatsApp
+          </a>
+          <button id="btn-copy-share-link" class="btn btn-secondary" style="flex: 1; height: 42px; font-weight: 700; font-size: 0.84rem; display: flex; align-items: center; justify-content: center; gap: 6px;">
+            🔗 Copia Link
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(modal);
+
+  const closeModal = () => modal.remove();
+  modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
+  modal.querySelector('#close-share-modal').addEventListener('click', closeModal);
+
+  const copyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(inviteUrl);
+    } catch (_) {
+      const ta = document.createElement('textarea');
+      ta.value = inviteUrl;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch (__) {}
+      ta.remove();
+    }
+    const copyBtn = modal.querySelector('#btn-copy-share-link');
+    if (copyBtn) {
+      copyBtn.textContent = '✓ Copiato!';
+      setTimeout(() => { if (copyBtn) copyBtn.textContent = '🔗 Copia Link'; }, 2000);
+    }
+    showShareToast('🔗 Link di invito copiato!');
+  };
+
+  modal.querySelector('#btn-copy-share-link').addEventListener('click', copyLink);
+
+  modal.querySelector('#btn-native-share-app').addEventListener('click', async () => {
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: 'IronTrack — Diario di Palestra',
+          text: '🏋️ Prova IronTrack, l\'app gratis che uso in palestra per schede, carichi, PR e sfide tra amici!',
+          url: inviteUrl
+        });
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+      }
+    }
+    await copyLink();
+  });
+};
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', capturePendingInvite);
+} else {
+  capturePendingInvite();
+}
+
 // Mostra subito il login screen mentre Firebase si inizializza
 // Questo evita la schermata bianca/bloccata se Firebase è lento
 const _ls = document.getElementById('login-screen');
@@ -171,6 +404,7 @@ onAuthStateChanged(auth, (authUser) => {
       
       // Force Home on initial app launch, or re-render active view on subsequent auth refreshes
       routeAfterAuth();
+      processPendingInvite(authUser);
     }).catch(() => {
       clearTimeout(syncTimeout);
       if (loadingScreen) loadingScreen.style.display = 'none';
@@ -372,9 +606,19 @@ const importData = (file) => {
   reader.readAsText(file);
 };
 
-const APP_VERSION = "v4.2.0";
+const APP_VERSION = "v4.3.0";
 
 const changelogData = [
+  {
+    version: "v4.3.0",
+    title: "Condivisione App con QR Code, Invito Amici Automatico & Fix Stabilità Fotocamera",
+    changes: [
+      "Condividi IronTrack & QR Code (📤): Nuovo pulsante in Home, Impostazioni e Amici per condividere l'app via WhatsApp, AirDrop, Telegram o tramite QR Code scansionabile dal vivo in palestra.",
+      "Link di Invito Personale: Chi si registra dal tuo link di invito vede un benvenuto personalizzato e viene collegato automaticamente come tuo amico su IronTrack.",
+      "Anteprima Link WhatsApp/Social: Aggiunti i metadati Open Graph così ogni link condiviso mostra logo, titolo e descrizione dell'app.",
+      "Fix Crash al Ritorno dalla Fotocamera: Salvataggio automatico dell'allenamento attivo in background, gestione sicura dell'AudioContext su iOS e ottimizzazione RAM dello scanner schede."
+    ]
+  },
   {
     version: "v4.2.0",
     title: "Superset, Tag Serie, Sostituzione al Volo, Calcolatore Dischi, Riscaldamento/Defaticamento & Premi",
@@ -1781,7 +2025,15 @@ const renderOnboarding = (step = 1, tempUser = {}) => {
 
 const renderDashboard = () => {
   const headerAction = document.getElementById('header-action');
-  if (headerAction) headerAction.innerHTML = '';
+  if (headerAction) {
+    headerAction.innerHTML = `
+      <button id="header-share-app-btn" type="button" title="Condividi IronTrack" style="display:inline-flex;align-items:center;gap:6px;background:rgba(204,255,0,0.12);border:1px solid rgba(204,255,0,0.35);color:var(--accent-color);border-radius:999px;padding:6px 12px;font-size:0.78rem;font-weight:800;cursor:pointer;">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+        Invita
+      </button>
+    `;
+    document.getElementById('header-share-app-btn')?.addEventListener('click', openShareAppModal);
+  }
 
   if (!user || !user.gender || !user.nickname) {
     renderOnboarding();
@@ -6264,6 +6516,19 @@ const renderProgress = () => {
           <div class="card-subtitle">${user.name} ${user.surname} • ${user.age} anni</div>
         </div>
 
+        <!-- Condividi IronTrack -->
+        <div class="card" style="background: linear-gradient(135deg, rgba(204,255,0,0.1), rgba(22,22,22,0.95)); border: 1px solid rgba(204,255,0,0.25);">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px;">
+            <div>
+              <div class="card-title" style="margin: 0 0 4px">🚀 Condividi IronTrack</div>
+              <div class="card-subtitle">Invita amici via link, WhatsApp o QR Code</div>
+            </div>
+            <button id="btn-settings-share-app" class="btn" style="padding: 8px 14px; height: 36px; font-size: 0.8rem; font-weight: 800; background: var(--accent-color); color: #000; border-radius: 10px; white-space: nowrap;">
+              Invita 📤
+            </button>
+          </div>
+        </div>
+
         <!-- Unità di Misura -->
         <div class="card">
           <div class="card-title">Unità di Misura</div>
@@ -6519,6 +6784,7 @@ const renderProgress = () => {
 
     document.getElementById('close-settings').addEventListener('click', () => renderProfile());
     document.getElementById('edit-profile-btn').addEventListener('click', () => renderEditForm());
+    document.getElementById('btn-settings-share-app')?.addEventListener('click', openShareAppModal);
     document.getElementById('btn-open-install-guide')?.addEventListener('click', () => renderInstallGuide('settings'));
     
     document.getElementById('unit-kg').addEventListener('click', () => { user.unit = 'kg'; storage.saveUser(user); renderSettings(); });
@@ -7134,6 +7400,17 @@ const renderSfide = async () => {
       <!-- ═══ TAB AMICI ═══ -->
       <div id="tab-amici" class="sfide-tab-content" style="padding:0 1rem">
 
+        <!-- Invita un amico -->
+        <div class="card" style="margin-bottom:1.2rem;background:linear-gradient(135deg,rgba(204,255,0,0.1),rgba(22,22,22,0.95));border:1px solid rgba(204,255,0,0.28);display:flex;align-items:center;justify-content:space-between;gap:12px;">
+          <div>
+            <div style="font-weight:800;font-size:0.92rem;color:#fff;">📲 Invita un amico su IronTrack</div>
+            <div style="font-size:0.76rem;color:var(--text-secondary);margin-top:2px;">Manda link/WhatsApp o mostra il QR Code in palestra</div>
+          </div>
+          <button id="btn-friends-invite-app" class="btn" style="background:var(--accent-color);color:#000;font-weight:800;font-size:0.78rem;padding:8px 12px;height:36px;white-space:nowrap;border-radius:10px;">
+            Condividi 📤
+          </button>
+        </div>
+
         <!-- Ricerca -->
         <div class="card" style="margin-bottom:1.2rem">
           <h3 style="margin-bottom:12px;font-size:1rem">🔍 Cerca atleta</h3>
@@ -7353,6 +7630,7 @@ const renderSfide = async () => {
   };
   tabs.forEach(t => t.addEventListener('click', () => switchTab(t.dataset.tab)));
   switchTab('amici');
+  mainContent.querySelector('#btn-friends-invite-app')?.addEventListener('click', openShareAppModal);
 
   // ── Ricerca utenti ─────────────────────────────────────────────────────────
   const searchBtn = mainContent.querySelector('#friend-search-btn');

@@ -10,6 +10,16 @@
     <meta name="apple-mobile-web-app-title" content="IronTrack">
     <link rel="apple-touch-icon" href="/icon-512.png">
     <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="description" content="Traccia schede, progressione carichi, record 1RM, mappa muscolare e sfide tra amici. Gratis su iPhone e Android." />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://irontrack-6b118.web.app/" />
+    <meta property="og:title" content="IronTrack — Il tuo diario di palestra smart" />
+    <meta property="og:description" content="Schede personalizzate, progressione automatica dei carichi, grafici PR, mappa muscolare e sfide tra amici. Gratis su iPhone e Android." />
+    <meta property="og:image" content="https://irontrack-6b118.web.app/icon-512.png" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="IronTrack — Il tuo diario di palestra smart" />
+    <meta name="twitter:description" content="Schede smart, progressione automatica, grafici PR e sfide tra amici. Gratis su iPhone e Android." />
+    <meta name="twitter:image" content="https://irontrack-6b118.web.app/icon-512.png" />
     <title>IronTrack | Il tuo diario di palestra</title>
     <link rel="stylesheet" href="./style.css" />
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -21,9 +31,21 @@
     </div>
 
     <!-- Login Screen -->
-    <div id="login-screen" style="display: none; height: 100vh; width: 100vw; flex-direction: column; justify-content: center; align-items: center; background: var(--bg-color); z-index: 9999; position: fixed; top: 0; left: 0;">
-      <h1 style="font-size: 3rem; margin-bottom: 2rem; background: linear-gradient(135deg, var(--accent-color), #fff); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">IRONTRACK</h1>
-      <p style="color: var(--text-secondary); margin-bottom: 3rem; text-align: center; max-width: 80%;">La tua palestra nel cloud. Accedi per iniziare ad allenarti.</p>
+    <div id="login-screen" style="display: none; min-height: 100vh; height: 100vh; width: 100vw; flex-direction: column; justify-content: center; align-items: center; background: var(--bg-color); z-index: 9999; position: fixed; top: 0; left: 0; overflow-y: auto; padding: 24px 18px; box-sizing: border-box;">
+      <div id="invite-banner" style="display: none; width: 100%; max-width: 340px; margin-bottom: 1rem; padding: 12px 14px; border-radius: 14px; background: linear-gradient(135deg, rgba(204,255,0,0.16), rgba(204,255,0,0.04)); border: 1px solid rgba(204,255,0,0.4); text-align: center;">
+        <div id="invite-banner-title" style="font-weight: 800; font-size: 0.92rem; color: var(--accent-color);">🤝 Sei stato invitato su IronTrack!</div>
+        <div style="font-size: 0.78rem; color: #d4d4d8; margin-top: 4px; line-height: 1.35;">Accedi o registrati gratis: verrete aggiunti subito come amici.</div>
+      </div>
+
+      <h1 style="font-size: 2.9rem; margin-bottom: 0.5rem; background: linear-gradient(135deg, var(--accent-color), #fff); -webkit-background-clip: text; -webkit-text-fill-color: transparent;">IRONTRACK</h1>
+      <p style="color: var(--text-secondary); margin-bottom: 1.1rem; text-align: center; max-width: 320px; font-size: 0.92rem; line-height: 1.4;">La tua palestra nel cloud. Schede smart, carichi e progressi sempre con te — gratis su iPhone e Android.</p>
+
+      <div style="display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; max-width: 340px; margin-bottom: 1.6rem;">
+        <span style="font-size: 0.72rem; font-weight: 600; color: #e4e4e7; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); padding: 5px 10px; border-radius: 999px;">📋 Schede &amp; Superset</span>
+        <span style="font-size: 0.72rem; font-weight: 600; color: #e4e4e7; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); padding: 5px 10px; border-radius: 999px;">📈 Carichi &amp; 1RM</span>
+        <span style="font-size: 0.72rem; font-weight: 600; color: #e4e4e7; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); padding: 5px 10px; border-radius: 999px;">🔥 Mappa Muscoli</span>
+        <span style="font-size: 0.72rem; font-weight: 600; color: #e4e4e7; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); padding: 5px 10px; border-radius: 999px;">🏆 Sfide Amici</span>
+      </div>
       <button id="btn-login-google" class="btn" style="display: flex; align-items: center; gap: 10px; background: white; color: black; font-weight: bold; padding: 12px 24px; border-radius: 30px;">
         <svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
           <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/>
